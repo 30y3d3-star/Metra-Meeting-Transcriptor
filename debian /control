@@ -1,4 +1,4 @@
-Source: metra
+Source: io.github.metra.meeting-translator
 Section: sound
 Priority: optional
 Maintainer: 30y3d3 <30y3d3@gmail.com>
@@ -13,7 +13,7 @@ Build-Depends: debhelper-compat (= 13),
 Standards-Version: 4.6.2
 Homepage: https://github.com/30y3d3-star/Metra-Meeting-Transcriptor
 
-Package: metra
+Package: io.github.metra.meeting-translator
 Architecture: amd64
 Depends: ${misc:Depends},
          ${python3:Depends},
@@ -26,7 +26,7 @@ Depends: ${misc:Depends},
          gstreamer1.0-libav,
          pipewire-bin | pulseaudio-utils,
          libportaudio2
-Description: Offline meeting transcriptor for Linux
+Description: Metra — Offline meeting transcriptor for Linux
  Records or opens audio, transcribes it locally with whisper.cpp, and
  optionally generates a meeting analysis with Gemini. Integrates with
  GNOME/AnduinOS via GTK4 and Libadwaita.
