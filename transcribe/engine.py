@@ -9,6 +9,43 @@ from .models import download_model, ensure_model, find_model
 logger = logging.getLogger(__name__)
 
 
+def _rejects_keyword(error: TypeError, keyword: str) -> bool:
+    """Return whether a TypeError specifically says a keyword is unsupported."""
+    message = str(error).lower()
+    quoted_keyword = f"'{keyword.lower()}'" in message or f'"{keyword.lower()}"' in message
+    return quoted_keyword and (
+        "unexpected keyword" in message or "invalid keyword" in message
+    )
+
+
+def _transcribe(model, audio_path: str | Path, language: str | None):
+    """Call the pywhispercpp API across versions with differing language names."""
+    audio = str(audio_path)
+    if not language:
+        return model.transcribe(audio)
+
+    try:
+        return model.transcribe(audio, language=language)
+    except TypeError as error:
+        if not _rejects_keyword(error, "language"):
+            raise
+
+    # Some releases/bindings expose the short whisper.cpp option name instead.
+    try:
+        return model.transcribe(audio, lang=language)
+    except TypeError as error:
+        if not _rejects_keyword(error, "lang"):
+            raise
+
+    # Older bindings may not allow setting the language on transcribe at all;
+    # let whisper.cpp detect it rather than failing the whole transcription.
+    logger.warning(
+        "La versión instalada de pywhispercpp no acepta el parámetro de idioma; "
+        "se usará detección automática."
+    )
+    return model.transcribe(audio)
+
+
 def _seg_to_dict(seg) -> dict:
     # pywhispercpp puede exponer t0/t1 (centésimas) o start/end (segundos).
     if hasattr(seg, "start") and hasattr(seg, "end"):
@@ -48,10 +85,7 @@ def transcribe_audio(
         kwargs["n_threads"] = int(n_threads)
     model = Model(str(model_path), **kwargs)
 
-    tkwargs: dict = {}
-    if language:
-        tkwargs["language"] = language
-    raw_segments = model.transcribe(str(audio_path), **tkwargs)
+    raw_segments = _transcribe(model, audio_path, language)
 
     segments = [_seg_to_dict(s) for s in raw_segments]
     segments = [s for s in segments if s["text"]]
