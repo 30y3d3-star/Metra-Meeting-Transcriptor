@@ -9,7 +9,10 @@ Build-Depends: debhelper-compat (= 13),
                python3-pip,
                libgirepository1.0-dev,
                libcairo2-dev,
-               pkg-config
+               pkg-config,
+               cmake,
+               g++,
+               git
 Standards-Version: 4.6.2
 Homepage: https://github.com/30y3d3-star/Metra-Meeting-Transcriptor
 
