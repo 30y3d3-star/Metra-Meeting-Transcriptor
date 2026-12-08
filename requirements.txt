@@ -1,6 +1,7 @@
 # Pinned to the versions verified working on 2026-09-05.
 # Regenerate with: .venv/bin/pip freeze
-faster-whisper==1.2.1
-ctranslate2==4.8.2
+# Fork de SM_meeting_transcriber — migrado a whisper.cpp
 google-genai==2.22.0
 tqdm==4.70.0
+pywhispercpp>=1.2.0
+platformdirs>=4.0.0
