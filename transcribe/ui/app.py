@@ -14,7 +14,7 @@ from .window import MainWindow
 class TranscriberApp(Adw.Application):
     def __init__(self):
         super().__init__(
-            application_id="io.github.Metra.MeetingTranscriptor",
+            application_id="io.github.Metra.OfflineMeetingTranscriptor",
             flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
         )
         self._load_css()
