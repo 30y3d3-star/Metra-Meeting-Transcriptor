@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.metra.meeting-translator</id>
+  <name>Metra</name>
+  <summary>Offline meeting transcriptor for Linux</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Metra records or opens audio, transcribes it locally with whisper.cpp,
+      and optionally analyses it with Gemini. It reuses the GGML models
+      already installed by AnduinOS to avoid downloading duplicates, and
+      provides a native GTK4 / Libadwaita interface with editable
+      transcripts and audio-synced playback.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.metra.meeting-translator.desktop</launchable>
+  <releases>
+    <release version="3.0.0" date="2026-12-08"/>
+  </releases>
+</component>
