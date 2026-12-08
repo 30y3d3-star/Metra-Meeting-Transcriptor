@@ -5,13 +5,13 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "metra"
 version = "3.0.0"
-description = "Offline meeting transcriptor for Linux — whisper.cpp + GTK4/Libadwaita UI"
+description = "Metra — Offline meeting transcriptor for Linux (whisper.cpp + GTK4/Libadwaita)"
 requires-python = ">=3.10"
 dynamic = ["dependencies"]
 
 [project.scripts]
 transcribe = "transcribe.cli:main"
-offline-meeting-transcriptor = "transcribe.ui.__main__:main"
+metra = "transcribe.ui.__main__:main"
 
 [tool.setuptools.packages.find]
 include = ["transcribe*"]
