@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
@@ -21,6 +21,21 @@ jobs:
             libgirepository1.0-dev libcairo2-dev pkg-config \
             gir1.2-gtk-4.0 gir1.2-adw-1 \
             devscripts build-essential
+
+      - name: Sanity-check debian/ tree
+        run: |
+          set -e
+          for f in debian/control debian/changelog debian/rules debian/source/format debian/install; do
+            if [ ! -e "$f" ]; then
+              echo "::error file=$f::Missing required Debian packaging file: $f"
+              exit 1
+            fi
+          done
+          if [ ! -x debian/rules ]; then
+            echo "::error file=debian/rules::debian/rules is not executable (chmod +x needed)"
+            exit 1
+          fi
+          echo "debian/ tree OK"
 
       - name: Build .deb
         run: |
