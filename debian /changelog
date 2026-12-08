@@ -1,0 +1,12 @@
+io.github.metra.meeting-translator (3.0.0) jammy; urgency=medium
+
+  * Initial release of Metra 3.0.0.
+  * Migrated transcription engine from faster-whisper to whisper.cpp
+    (pywhispercpp), reusing the GGML models already installed by
+    AnduinOS under /usr/share/anduinos-whisper-framework/models.
+  * Added per-segment timestamps and dual output: enriched Markdown
+    (.md) plus structured JSON (.json) compatible with SRT/LRC.
+  * Added GTK4 + Libadwaita UI with library view, editable transcript
+    reader, audio-synced playback, and microphone/system audio capture.
+
+ -- 30y3d3 <30y3d3@gmail.com>  Mon, 08 Dec 2026 10:00:00 +0000
