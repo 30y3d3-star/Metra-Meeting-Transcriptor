@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Metra
+GenericName=Offline Meeting Transcriptor
+Comment=Transcribe meetings offline with whisper.cpp
+Exec=metra
+Icon=io.github.metra.meeting-translator
+Terminal=false
+Type=Application
+Categories=AudioVideo;Audio;Utility;
+Keywords=transcribe;meeting;whisper;audio;offline;
+StartupNotify=true
+StartupWMClass=io.github.metra.meeting-translator
