@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Metra.OfflineMeetingTranscriptor</id>
+  <name>Metra</name>
+  <summary>Transcribe meetings offline with whisper.cpp</summary>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT</project_license>
+  <description>
+    <p>
+      Record or open audio, transcribe it locally with whisper.cpp, and
+      optionally analyse it with Gemini. Reuses the GGML models already
+      installed by AnduinOS to avoid downloading duplicates.
+    </p>
+  </description>
+  <launchable type="desktop-id">io.github.Metra.OfflineMeetingTranscriptor.desktop</launchable>
+  <releases>
+    <release version="3.0.0" date="2026-12-08"/>
+  </releases>
+</component>
