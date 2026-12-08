@@ -6,13 +6,13 @@ import argparse
 import hashlib
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
 from . import __version__
 from .analyse import AnalysisError, first_sentence
-from .audio import (AUDIO_SUFFIXES, build_paragraphs, meeting_date,
-                    render_transcript, transcript_document)
+from .audio import AUDIO_SUFFIXES, meeting_date
 from .config import (DEFAULT_GEMINI_MODELS, ConfigError, Settings,
                      config_path, default_notes_dir, load_config_file)
 from .notes import save_meeting_note
@@ -24,6 +24,8 @@ from .provenance import (MANIFEST, allocate_transcript, analysis_current, analys
 from .notify import notify, open_markdown
 from .storage import (FOLDER_PREFIX, INDEX_NAME, analysis_dirs, atomic_write,
                       directory_lock, index_has_row, reserve_output_dir, write_index_row)
+from .engine import transcribe_audio
+from .exporters import export_json, segments_to_markdown
 
 log = logging.getLogger("transcribe")
 
@@ -38,11 +40,7 @@ def _bool_env(value: str | None, default: bool) -> bool:
 
 
 class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
-    """Show a default only where it means something.
-
-    The stock formatter printed "--no-vad (default: True)", which reads as
-    "VAD is off by default", and "(default: None)" on every optional value.
-    """
+    """Show a default only where it means something."""
 
     def _get_help_string(self, action):
         if action.nargs == 0 or action.default is None:
@@ -53,7 +51,7 @@ class _HelpFormatter(argparse.ArgumentDefaultsHelpFormatter):
 def build_parser(defaults: Settings) -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="transcribe",
-        description="Transcribe audio locally, then optionally analyse it with Gemini.",
+        description="Transcribe audio locally (whisper.cpp), then optionally analyse it with Gemini.",
         epilog=("Settings may also come from %s, e.g. "
                 "TRANSCRIBE_WHISPER_MODEL=medium." % config_path()),
         formatter_class=_HelpFormatter,
@@ -64,22 +62,27 @@ def build_parser(defaults: Settings) -> argparse.ArgumentParser:
 
     t = p.add_argument_group("transcription")
     t.add_argument("--model", dest="whisper_model", default=defaults.whisper_model,
-                   help="Whisper model name")
+                   help="Whisper model name (GGML: tiny, base, small, medium, large-v*). "
+                        "Looked up first in the configured models directory, then in "
+                        "/usr/share/anduinos-whisper-framework/models.")
     t.add_argument("--language", default=defaults.language,
                    help="language code, or 'auto' to detect")
-    t.add_argument("--device", default=defaults.device, help="cpu, cuda, or auto")
+    # Legacy flags kept for compatibility. whisper.cpp ignores them.
+    t.add_argument("--device", default=defaults.device,
+                   help="[legacy, ignored by whisper.cpp] cpu, cuda, or auto")
     t.add_argument("--compute-type", default=defaults.compute_type,
-                   help="quantisation, e.g. int8 or float16")
+                   help="[legacy, ignored by whisper.cpp] quantisation")
     t.add_argument("--batch-size", type=int, default=defaults.batch_size,
-                   help="batched inference size; 0 or 1 disables batching")
+                   help="[legacy, ignored by whisper.cpp] batched inference size")
     t.add_argument("--cpu-threads", type=int, default=defaults.cpu_threads,
                    help="CPU inference threads; 0 picks a sensible value")
     t.add_argument("--no-vad", dest="vad", action="store_false", default=defaults.vad,
-                   help="disable voice-activity filtering")
+                   help="[legacy, ignored by whisper.cpp] disable voice-activity filtering")
     t.add_argument("--paragraph-gap", type=float, default=defaults.paragraph_gap,
-                   metavar="SECS", help="pause that starts a paragraph; 0 for one block")
+                   metavar="SECS",
+                   help="[legacy, ignored] paragraphs are now per-segment with timestamps")
     t.add_argument("--timestamps", action="store_true", default=defaults.timestamps,
-                   help="prefix each paragraph with [MM:SS], or [HH:MM:SS] past an hour")
+                   help="[legacy, always on] output always carries per-segment timestamps")
     t.add_argument("--force", action="store_true", default=defaults.force,
                    help="redo work even when the output is up to date")
 
@@ -121,15 +124,12 @@ def build_parser(defaults: Settings) -> argparse.ArgumentParser:
 def settings_from_env(default_output_dir: Path) -> Settings:
     """Defaults layered from the config file and the environment."""
     file_values = load_config_file()
-    # An empty variable counts as unset; "GEMINI_API_KEY=" in the environment
-    # used to hide the key configured in the file.
     env = {**file_values, **{k: v for k, v in os.environ.items() if v != ""}}
 
     def get(name: str, fallback):
         return env.get(f"TRANSCRIBE_{name}") or fallback
 
     def number(name: str, kind, fallback):
-        # A typo here used to crash every command, even --help, with a traceback.
         try:
             return kind(get(name, fallback))
         except ValueError:
@@ -187,14 +187,10 @@ def configure_logging(settings: Settings) -> None:
             "%(asctime)s %(levelname)-7s %(name)s: %(message)s"))
         root.addHandler(file_handler)
 
-    # Third-party chatter: useful at --verbose, noise otherwise.
     third_party_level = logging.DEBUG if settings.verbose else logging.WARNING
-    # faster_whisper's INFO lines otherwise land in the middle of the progress bar.
     for name in ("httpx", "httpcore", "urllib3", "huggingface_hub",
-                 "filelock", "google.auth", "faster_whisper"):
+                 "filelock", "google.auth", "pywhispercpp"):
         logging.getLogger(name).setLevel(third_party_level)
-    # google-genai emits an automatic-function-calling advisory at WARNING on
-    # every single generate_content call; it is not actionable here.
     logging.getLogger("google_genai").setLevel(
         logging.DEBUG if settings.verbose else logging.ERROR)
 
@@ -202,7 +198,6 @@ def configure_logging(settings: Settings) -> None:
 def collect_inputs(settings: Settings, audio_dir: Path) -> list[Path]:
     if settings.inputs:
         joined = " ".join(settings.inputs)
-        # A single unquoted path containing spaces, as typed at the shell.
         if len(settings.inputs) > 1 and Path(joined).is_file():
             return [Path(joined)]
         return [Path(i) for i in settings.inputs]
@@ -213,11 +208,25 @@ def collect_inputs(settings: Settings, audio_dir: Path) -> list[Path]:
                   if p.is_file() and p.suffix.lower() in AUDIO_SUFFIXES)
 
 
+def _extract_continuous_text(transcript: str) -> str:
+    """Return the 'Texto continuo' section of the enriched Markdown.
+
+    The new format has: header, ---, timestamped segments, ---, ## Texto continuo, text.
+    Falls back to everything after the first '---' for legacy transcripts.
+    """
+    match = re.search(r"## Texto continuo[^\n]*\n\s*\n(.+?)(?=\n\s*\n---|\Z)",
+                      transcript, re.DOTALL)
+    if match:
+        return match.group(1).strip()
+    _, separator, body = transcript.partition("\n---\n")
+    return (body if separator else transcript).strip()
+
+
 def run_transcription(settings: Settings, inputs: list[Path]) -> tuple[list[dict], int]:
     """Transcribe audio. Returns (records, failure count)."""
     records: list[dict] = []
     failures = 0
-    pending: list[tuple[Path, Path, dict]] = []
+    pending: list[tuple[Path, Path, dict, str]] = []
     seen: set[Path] = set()
 
     try:
@@ -248,8 +257,6 @@ def run_transcription(settings: Settings, inputs: list[Path]) -> tuple[list[dict
             log.error("Cannot prepare %s: %s", audio_path, exc)
             failures += 1
             continue
-        # The date stored with this recording's transcript wins over the audio's
-        # mtime, which a copy, sync or restore changes.
         date_str = (settings.meeting_date or recorded_date(transcript_path)
                     or meeting_date(audio_path))
         if fresh:
@@ -262,65 +269,38 @@ def run_transcription(settings: Settings, inputs: list[Path]) -> tuple[list[dict
     if not pending:
         return records, failures
 
-    from tqdm import tqdm
-
-    from .engine import Transcriber
-    try:
-        engine = Transcriber(settings.whisper_model, settings.device,
-                             settings.compute_type, settings.batch_size,
-                             settings.cpu_threads)
-    except Exception as exc:                         # noqa: BLE001
-        # e.g. a model that is not downloaded yet while offline: one line, not 67.
-        log.error("Cannot load Whisper model %r: %s", settings.whisper_model, exc)
-        return records, failures + len(pending)
-
-    def run_engine(audio_path: Path):
-        with tqdm(unit="s", unit_scale=True, disable=settings.quiet,
-                  desc=f"  {audio_path.name}") as bar:
-            def set_total(seconds: float) -> None:
-                bar.total = seconds                 # enables percentage and ETA
-                bar.refresh()
-            result = engine.transcribe(
-                audio_path, language=settings.language, vad=settings.vad,
-                # Word timing is only consulted when splitting paragraphs.
-                word_timestamps=settings.paragraph_gap > 0,
-                progress=bar.update, on_duration=set_total)
-            if bar.total:
-                bar.n = bar.total                   # trailing silence: end at 100%
-            return result
-
     for audio_path, transcript_path, signature, date_str in pending:
         try:
-            try:
-                result = run_engine(audio_path)
-            except RuntimeError as exc:
-                if engine.device == "cpu":
-                    raise
-                # CUDA libraries (cuBLAS, cuDNN) load lazily on the first
-                # inference, so a GPU that initialised fine can still fail here.
-                log.warning("GPU transcription failed (%s); falling back to CPU. "
-                            "Use --device cpu to skip the GPU attempt.", exc)
-                engine = Transcriber(settings.whisper_model, "cpu", "int8",
-                                     settings.batch_size, settings.cpu_threads)
-                result = run_engine(audio_path)
+            segments, duration = transcribe_audio(
+                audio_path,
+                model_name=settings.whisper_model,
+                language=None if settings.language in (None, "", "auto") else settings.language,
+                n_threads=settings.cpu_threads or None,
+                auto_download=False,
+            )
         except Exception as exc:                     # noqa: BLE001
             log.error("Error transcribing %s: %s", audio_path.name, exc)
             failures += 1
             continue
 
-        if result.duration <= 0:
+        if duration <= 0:
             log.warning("%s has zero or unknown duration; skipping.", audio_path.name)
             failures += 1
             continue
 
-        paragraphs = build_paragraphs(result.segments, gap=settings.paragraph_gap)
-        body = render_transcript(paragraphs, settings.timestamps)
-        if not body.strip():
+        if not segments:
             log.warning("No speech detected in %s.", audio_path.name)
 
-        document = transcript_document(
-            audio_path.name, body, model=settings.whisper_model, language=result.language,
-            duration=result.duration, paragraphs=len(paragraphs), device=engine.device)
+        # Enriched markdown with per-segment timestamps (compatible with SRT/LRC).
+        document = segments_to_markdown(
+            segments,
+            title=audio_path.stem,
+            model=settings.whisper_model,
+            duration=duration,
+        )
+        # Companion JSON with structured segments (for future UI / programmatic use).
+        json_path = transcript_path.with_name(transcript_path.stem + "_transcript.json")
+
         try:
             # Ownership first: a crash after this leaves a file the next run
             # still recognises, not an orphan that forces a "_2" re-transcription.
@@ -333,7 +313,15 @@ def run_transcription(settings: Settings, inputs: list[Path]) -> tuple[list[dict
             failures += 1
             continue
 
-        log.info("Saved → %s  (%d paragraphs)", transcript_path, len(paragraphs))
+        try:
+            export_json(segments, json_path,
+                        title=audio_path.stem, model=settings.whisper_model,
+                        duration=duration)
+        except OSError as exc:
+            # JSON is auxiliary; MD is the source of truth.
+            log.warning("Could not write companion JSON %s: %s", json_path, exc)
+
+        log.info("Saved → %s  (%d segments)", transcript_path, len(segments))
         records.append({"transcript": transcript_path,
                         "created": True,
                         "date": date_str})
@@ -354,9 +342,6 @@ def collect_transcripts(settings: Settings, inputs: list[Path]) -> tuple[list[di
             failures += 1
             continue
         log.info("Queued: %s", path.name)
-        # Date the meeting as a normal run does: the date stored when it was
-        # transcribed, else its recording if still there unchanged. The
-        # transcript's own mtime is only when it happened to be transcribed.
         records.append({"transcript": path,
                         "date": (settings.meeting_date or recorded_date(path)
                                  or meeting_date(recorded_source(path) or path))})
@@ -382,9 +367,6 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
             if current is not None:
                 log.info("%s: analysis already exists (%s); use --force to regenerate.",
                          transcript_path.name, current.name)
-                # A run stopped between the manifest and the index left no row.
-                # Nothing else touches the index here, so a no-op run cannot
-                # fail on it, and a row the user deleted is not brought back.
                 if index_pending(current):
                     add_missing_row(parent, current, record["date"])
                 continue
@@ -398,16 +380,15 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
             failures += 1
             continue
 
-        # A silent recording yields only the header; analysing it spends a
-        # Gemini call and files an invented meeting in the index.
-        _, separator, body = transcript.partition("\n---\n")
-        if not (body if separator else transcript).strip():
+        # Gemini reads only the continuous-text section (no timestamps).
+        analysis_text = _extract_continuous_text(transcript)
+        if not analysis_text:
             log.warning("%s contains no speech; skipping analysis.", transcript_path.name)
             continue
 
         log.info("Analysing: %s", transcript_path.name)
         try:
-            analysis = analyser.analyse(transcript)
+            analysis = analyser.analyse(analysis_text)
         except AnalysisError as exc:
             log.error("Analysis failed for %s: %s", transcript_path.name, exc)
             failures += 1
@@ -432,13 +413,10 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
                                   for path in folder.glob(pattern))
                 preserve = has_content and not analysis_owned(folder, target_names)
                 if preserve:
-                    # Keep legacy or manually edited analyses; allocate a fresh sibling.
                     folder = reserve_output_dir(parent, record["date"], transcript_path.stem,
                                                 reuse=False)
                     old_outputs = {}
                 outputs = []
-                # Persist the raw response first: a change in Gemini's heading
-                # format can then never destroy the analysis.
                 raw_name = "analysis_raw.json" if analysis.structured else "analysis_raw.md"
                 raw_path = folder / raw_name
                 if analysis.structured:
@@ -457,9 +435,6 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
                     log.warning("Only %d/4 sections had content; see %s",
                                 len(files), raw_path)
 
-                # Remove our own, unedited files this analysis no longer produces:
-                # last run's action points must not sit beside today's analysis,
-                # and analysis_raw.md vs .json must say which one is current.
                 current = {path.name for path in outputs}
                 for name, expected in old_outputs.items():
                     stale = folder / name
@@ -468,8 +443,6 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
                         stale.unlink()
                         log.debug("Removed superseded %s", name)
 
-                # The manifest commits the folder. The index only lists committed
-                # folders, so it is written after, and repaired by a later run.
                 complete_analysis(folder, transcript_digest, outputs)
         except (OSError, ValueError) as exc:
             log.error("Cannot save analysis for %s: %s", transcript_path.name, exc)
@@ -480,7 +453,7 @@ def run_analysis(settings: Settings, records: list[dict]) -> tuple[list[Path], i
                         first_sentence(analysis.executive_summary)):
             try:
                 mark_indexed(folder)
-            except OSError as exc:              # the row is there; repaired as a no-op
+            except OSError as exc:
                 log.debug("Could not mark %s as indexed: %s", folder.name, exc)
         else:
             failures += 1
@@ -496,13 +469,7 @@ def folder_date(folder: Path) -> str:
 
 def analysis_folder(parent: Path, transcript: Path, transcript_digest: str,
                     date_str: str) -> Path:
-    """The folder this analysis goes to. Callers hold `directory_lock(parent)`.
-
-    A folder whose manifest was made from this transcript (as it is now, or as
-    the tool wrote it before its last re-transcription) is this meeting's,
-    whatever date its name carries. A folder that cannot be tied to it is only
-    reused when its date matches; otherwise a correctly dated sibling is made.
-    """
+    """The folder this analysis goes to. Callers hold `directory_lock(parent)`."""
     folders = analysis_dirs(parent, transcript.stem)
     hashes = transcript_hashes(transcript) | {transcript_digest}
     for folder in folders:
@@ -511,11 +478,6 @@ def analysis_folder(parent: Path, transcript: Path, transcript_digest: str,
     if folders and folder_date(folders[0]) == date_str:
         return folders[0]
     return reserve_output_dir(parent, date_str, transcript.stem, reuse=False)
-
-
-def folder_date(folder: Path) -> str:
-    """The YYYY-MM-DD in a 'supervisor_meeting_<date>[_N]' folder name."""
-    return folder.name[len(FOLDER_PREFIX):][:10]
 
 
 def update_index(parent: Path, folder: Path, date_str: str,
@@ -527,7 +489,7 @@ def update_index(parent: Path, folder: Path, date_str: str,
             if summary is None:
                 summary = saved_summary(folder)
             new = write_index_row(index, folder.name, date_str, summary)
-    except (OSError, ValueError) as exc:        # ValueError: not valid UTF-8
+    except (OSError, ValueError) as exc:
         log.error("The analysis is saved, but %s could not be updated: %s", index, exc)
         return False
     if new:
@@ -546,7 +508,7 @@ def add_missing_row(parent: Path, folder: Path, date_str: str) -> None:
                 write_index_row(index, folder.name, date_str, saved_summary(folder))
             log.info("Added the missing row for %s to %s", folder.name, index)
         mark_indexed(folder)
-    except (OSError, ValueError) as exc:        # ValueError: not valid UTF-8
+    except (OSError, ValueError) as exc:
         log.warning("Could not add the row for %s to %s: %s", folder.name, index, exc)
 
 
@@ -574,8 +536,6 @@ def publish_transcripts(settings: Settings, records: list[dict]) -> tuple[list[P
             except OSError as exc:
                 log.error("Cannot save meeting note for %s: %s", source, exc)
                 failures += 1
-        # An unchanged batch stays a no-op on the desktop. Explicit inputs
-        # still open their saved transcript when its transcription is reused.
         if (settings.inputs or record.get("created", True)) and target not in completed:
             completed.append(target)
     return completed, failures
@@ -585,8 +545,6 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _main(argv)
     except KeyboardInterrupt:
-        # Every write is atomic, so finished files are intact and a re-run
-        # skips them; a traceback here only alarms the user.
         log.error("\nInterrupted. Completed transcripts are saved; "
                   "re-run the same command to continue.")
         return EXIT_INTERRUPTED
@@ -614,8 +572,6 @@ def _main(argv: list[str] | None) -> int:
         gemini_timeout=args.gemini_timeout,
         no_analysis=args.no_analysis, analyse_only=args.analyse_only,
         api_key=defaults.api_key,
-        # Config values are data, not shell, so '~' arrives unexpanded and would
-        # otherwise create a literal '~' directory in the current folder.
         output_dir=args.output_dir.expanduser(), meeting_date=args.meeting_date,
         notes_dir=args.notes_dir, open_transcript=args.open_transcript,
         verbose=args.verbose, quiet=args.quiet,
@@ -650,7 +606,6 @@ def _main(argv: list[str] | None) -> int:
     if settings.no_analysis:
         log.info("--no-analysis given; skipping Gemini.")
     elif not settings.api_key and settings.analyse_only:
-        # Analysis is the whole point of --analyse-only; don't report success.
         log.error("--analyse-only needs GEMINI_API_KEY; add it to %s.", config_path())
         failures += 1
     elif not settings.api_key:
@@ -664,7 +619,6 @@ def _main(argv: list[str] | None) -> int:
         notify("Transcription complete",
                "Analysis saved to " + ", ".join(f.name for f in created))
     elif any(record.get("created") for record in records):
-        # An unchanged batch (e.g. a cron re-run) stays silent on the desktop.
         notify("Transcription complete",
                f"Transcript(s) saved to {settings.output_dir.name}/")
 
