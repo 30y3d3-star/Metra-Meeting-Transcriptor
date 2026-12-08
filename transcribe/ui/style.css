@@ -1,0 +1,41 @@
+.transcript-row {
+  padding: 8px 12px;
+  border-radius: 8px;
+  transition: background 150ms;
+}
+.transcript-row:hover {
+  background: alpha(currentColor, 0.06);
+}
+.transcript-row.highlighted {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+}
+.transcript-row.highlighted .timestamp {
+  color: @accent_fg_color;
+}
+.timestamp {
+  font-family: monospace;
+  font-size: 0.9em;
+  opacity: 0.65;
+  min-width: 60px;
+}
+.timestamp.clickable:hover {
+  opacity: 1;
+  text-decoration: underline;
+}
+segment-entry {
+  background: transparent;
+  border: none;
+  box-shadow: none;
+  padding: 2px 4px;
+  font-size: 1.05em;
+}
+segment-entry:focus {
+  background: alpha(currentColor, 0.05);
+  border-radius: 6px;
+}
+.empty-state-title {
+  font-size: 1.4em;
+  font-weight: 600;
+  opacity: 0.75;
+}
