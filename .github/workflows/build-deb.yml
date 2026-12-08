@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -26,7 +26,7 @@ jobs:
         run: |
           dpkg-buildpackage -us -uc -b
           mkdir -p dist
-          mv ../offline-meeting-transcriptor_*.deb dist/ || \
+          mv ../io.github.metra.meeting-translator_*.deb dist/ || \
           mv ../*.deb dist/
 
       - name: Verify .deb contents
@@ -34,18 +34,24 @@ jobs:
           DEB=$(ls dist/*.deb | head -1)
           echo "== Package info =="
           dpkg-deb -f "$DEB"
-          echo "== Checking UI is bundled =="
+          echo "== UI files =="
           dpkg-deb -c "$DEB" | grep -E "transcribe/ui/(__main__|app|window)\.py" \
-            || (echo "::error::UI files missing from .deb" && exit 1)
-          echo "== Checking style.css is bundled =="
+            || (echo "::error::UI files missing" && exit 1)
+          echo "== style.css =="
           dpkg-deb -c "$DEB" | grep "transcribe/ui/style.css" \
             || (echo "::error::style.css missing" && exit 1)
-          echo "== Checking entry point exists =="
-          dpkg-deb -c "$DEB" | grep "bin/offline-meeting-transcriptor" \
-            || (echo "::error::UI entry point missing" && exit 1)
-          echo "== Checking .desktop is installed =="
-          dpkg-deb -c "$DEB" | grep "share/applications/.*\.desktop" \
+          echo "== entry point =="
+          dpkg-deb -c "$DEB" | grep "bin/metra" \
+            || (echo "::error::metra entry point missing" && exit 1)
+          echo "== .desktop =="
+          dpkg-deb -c "$DEB" | grep "applications/io.github.metra.meeting-translator.desktop" \
             || (echo "::error::.desktop missing" && exit 1)
+          echo "== appdata =="
+          dpkg-deb -c "$DEB" | grep "metainfo/io.github.metra.meeting-translator.appdata.xml" \
+            || (echo "::error::appdata missing" && exit 1)
+          echo "== icon =="
+          dpkg-deb -c "$DEB" | grep "icons/.*/io.github.metra.meeting-translator.svg" \
+            || (echo "::error::icon missing" && exit 1)
 
       - name: Smoke-test install in clean container
         run: |
@@ -53,14 +59,15 @@ jobs:
           docker run --rm -v "$PWD/dist:/dist:ro" ubuntu:24.04 bash -c "
             apt-get update -qq &&
             apt-get install -y -qq /dist/$(basename $DEB) &&
-            offline-meeting-transcriptor --version 2>&1 || true &&
-            python3 -c 'import transcribe.ui.app; print(\"UI import OK\")' ||
-            /opt/venvs/*/bin/python -c 'import transcribe.ui.app; print(\"UI import OK\")'
+            which metra &&
+            metra --version 2>&1 || true &&
+            /opt/venvs/io.github.metra.meeting-translator/bin/python \
+              -c 'import transcribe.ui.app; print(\"UI import OK\")'
           "
 
       - uses: actions/upload-artifact@v4
         with:
-          name: metra-deb
+          name: io.github.metra.meeting-translator-deb
           path: dist/*.deb
 
       - name: Attach to release (on tag)
